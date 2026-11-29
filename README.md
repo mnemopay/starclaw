@@ -156,6 +156,10 @@ are fakes. What it proves: injected instructions cannot spend or leak without a 
 content came from. What it does **not** prove: that a real model can't be steered (it can), or that the code is
 free of bugs. Narration script for recording it: [demo/README.md](demo/README.md).
 
+![StarClaw demo: a hijacked model tries to leak notes and pay an attacker; both are escalated to the human because the session is tainted, the human denies, the attacker's server is hit 0 times, 0 money moves, the signed audit log verifies, and an edited record fails verification](docs/demo.gif)
+
+*What the demo prints (run on the process layer; the container layer prints the same decisions with `ACTIVE LAYER: container`).*
+
 ## How it works
 
 ```
