@@ -158,6 +158,8 @@ free of bugs. Narration script for recording it: [demo/README.md](demo/README.md
 
 ![StarClaw demo: a hijacked model tries to leak notes and pay an attacker; both are escalated to the human because the session is tainted, the human denies, the attacker's server is hit 0 times, 0 money moves, the signed audit log verifies, and an edited record fails verification](docs/demo.gif)
 
+Narrated two-minute video of the same run: [watch on starclaw.dev](https://starclaw.dev/#demo) · [download the MP4](https://github.com/mnemopay/starclaw/releases/download/v2.0.0-alpha.15/starclaw-demo.mp4).
+
 *What the demo prints (run on the process layer; the container layer prints the same decisions with `ACTIVE LAYER: container`).*
 
 ## How it works
