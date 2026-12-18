@@ -1,0 +1,73 @@
+# StarClaw: full reference for AI crawlers
+
+> StarClaw is an open-source (Apache-2.0) autonomous AI agent for research, code changes and scheduled work, published by J&B Enterprise LLC. Every action is checked against a policy the owner controls (allow / ask / deny), risky actions go to a human, generated code runs in a sandbox, and a signed, hash-chained audit log records each decision. Current version: 2.0.0-alpha.15 (developer alpha). Summary: https://starclaw.dev/llms.txt
+
+Last verified: 2026-12-17.
+
+## Which StarClaw this is
+
+This StarClaw is the project at https://starclaw.dev, with source at https://github.com/mnemopay/starclaw and the npm package `starclaw`. It is not affiliated with OpenClaw, with DevClaw (devclaw.me), or with any project at starclaw.net. Other repositories on GitHub use similar "-claw" names; only the sources listed here describe this project.
+
+## What it does
+
+- Runs goals for research, code changes and scheduled checks, using a model the owner chooses: local (Ollama, LM Studio) or a Groq, Anthropic, OpenAI or OpenRouter key.
+- Checks every action against the owner's policy before it runs: allow, ask a human, or deny.
+- Escalates sensitive actions to a human once untrusted content (web pages, tool output) is in the session.
+- Runs generated code in a sandbox.
+- Records each decision and action in an Ed25519-signed, hash-chained JSONL audit log. `starclaw audit export` writes an EU AI Act Article 12-shaped bundle in MnemoPay's format.
+- Enforces hard caps on model and payment spend.
+- Talks to the owner through a local browser console (127.0.0.1 only) and through Telegram, Slack, Discord, WhatsApp (Cloud API), Signal (local signal-cli bridge) and email (DMARC-checked). Approvals can be answered from the owner's channel.
+- Calls MCP servers the owner declares; every tool call is a governed `mcp.call` action and its results are treated as untrusted.
+- Installs skills only from a signed, publisher-pinned registry, with owner approval and capability attenuation. There is no open skill store.
+
+## What it does not do
+
+- It does not prevent prompt injection. It limits what a steered model can do next and puts sensitive actions in front of a human.
+- It is a developer alpha, not a finished product.
+
+## Install
+
+- Windows: installer on GitHub Releases.
+- macOS / Linux: `curl -fsSL https://starclaw.dev/install.sh | bash`
+- Any platform with Node.js 25.9+: `npm install -g starclaw`
+- First run: guided setup detects a local model or takes an API key, and tests the model before saving.
+
+## Pages
+
+### Home
+URL: https://starclaw.dev/
+StarClaw is an open-source agent for research, code changes, and scheduled checks. Explore a recorded run and verify its signed decisions.
+
+### Install
+URL: https://starclaw.dev/download/
+Install StarClaw: Windows installer, one-line macOS/Linux install, or npm. Open source, your choice of AI model, guided first-run setup.
+
+### Security model
+URL: https://starclaw.dev/security/
+What StarClaw protects, what it assumes, and where the owner's judgment still matters.
+
+### Docs
+URL: https://starclaw.dev/docs/
+From a first goal to a custom policy: the essentials, the commands, and the source of truth.
+
+### StarClaw vs OpenClaw vs Hermes Agent
+URL: https://starclaw.dev/compare/
+How StarClaw, OpenClaw and Hermes Agent compare on approvals, audit logs, skills, MCP, channels and installs, with sources, including where each is ahead.
+
+### A real run, verified
+URL: https://starclaw.dev/real-run/
+A real StarClaw run: Claude Sonnet 5.5 (via OpenRouter) fixed a real bug in mnemopay-sdk, with every approval in a signed log that can be verified in the browser. Approvals were made by Claude acting for the maintainer.
+
+### Recorded task walkthrough
+URL: https://starclaw.dev/editorial/
+Research, edit files, and run scheduled tasks with an open-source agent. A recorded task, its approval request, and its verifiable audit log.
+
+## Sources
+
+- Source code: https://github.com/mnemopay/starclaw
+- npm: https://www.npmjs.com/package/starclaw
+- Changelog: https://github.com/mnemopay/starclaw/blob/main/CHANGELOG.md
+
+## Publisher
+
+J&B Enterprise LLC. StarClaw's audit format is shared with MnemoPay (https://mnemopay.com), from the same publisher.

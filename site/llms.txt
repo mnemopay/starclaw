@@ -2,6 +2,8 @@
 
 > StarClaw is an open-source (Apache-2.0) autonomous AI agent for research, code changes and scheduled work, by J&B Enterprise LLC. Every action it takes is checked against a policy you control (allow / ask / deny), risky actions are put to a human, generated code runs in a sandbox, and a signed, hash-chained audit log records each decision and action. Current version: 2.0.0-alpha.15 (developer alpha).
 
+Which StarClaw: this project is starclaw.dev, github.com/mnemopay/starclaw and the npm package `starclaw`. It is not affiliated with OpenClaw, DevClaw (devclaw.me) or anything at starclaw.net. Full reference: https://starclaw.dev/llms-full.txt
+
 Key facts:
 - Does NOT prevent prompt injection; it limits what a steered model can do next. Once untrusted content (web pages, tool output) is in a session, sensitive actions escalate to a human.
 - Install: Windows installer (GitHub Releases); macOS/Linux `curl -fsSL https://starclaw.dev/install.sh | bash`; or `npm install -g starclaw` (Node.js 25.9+).
