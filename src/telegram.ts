@@ -6,8 +6,9 @@ import { GoalQueue, renderGoalResult } from './channels/queue';
 /**
  * Telegram gateway. Fail closed: refuses to start without TELEGRAM_BOT_TOKEN and a numeric TELEGRAM_OWNER_ID.
  * Only the owner can give goals or answer approvals. Messages from anyone else are ignored unless
- * TELEGRAM_ALLOW_PUBLIC=1, in which case they run as NON-OWNER goals (the session is tainted from the start,
- * so exec/network/spend/skill-save always need the owner's approval).
+ * TELEGRAM_ALLOW_PUBLIC=1, in which case they run as NON-OWNER goals in an ISOLATED context (tainted from the start,
+ * so exec/network/spend/skill-save always need the owner's approval; the owner's own session, history and memory are
+ * never touched by them).
  */
 export function createTelegramHandler(engine: StarClawEngine, api: TelegramApi, approver: TelegramApprover, ownerId: number, allowPublic: boolean, goals: GoalQueue = new GoalQueue()) {
   const send = (chat: number, text: string) => api.call('sendMessage', { chat_id: chat, text: text.slice(0, 3900) }).catch(() => {});
@@ -30,7 +31,8 @@ export function createTelegramHandler(engine: StarClawEngine, api: TelegramApi, 
       return;
     }
     const origin = isOwner ? 'owner' : 'non-owner';
-    // One queue shared with the Slack/Discord gateways (when enabled): they all drive the same engine session and taint state.
+    // One queue shared with the Slack/Discord gateways (when enabled): owner goals all drive the same engine session and
+    // taint state; a stranger's goal runs isolated (engine.executeGoal with origin 'non-owner') but still takes its turn.
     const job = goals.enqueue(async () => {
       await send(m.chat.id, `Working on it${isOwner ? '' : ' (non-owner request: sensitive actions need the owner)'}...`);
       const r = await engine.executeGoal(m.text!, { origin, originRef: `telegram:${m.from?.id ?? 'unknown'}` });

@@ -1,4 +1,5 @@
 import { ApprovalAnswer, ApprovalRequest, Approver, describeRequest } from '../governance/types';
+import { MAX_429_RETRIES, TELEGRAM_CHUNK, chunkForChannel, retryAfterMs, sleep } from './chunks';
 
 /** Minimal Telegram Bot API surface (fakeable in tests). The token never leaves FetchTelegramApi. */
 export interface TelegramApi {
@@ -10,15 +11,22 @@ export class FetchTelegramApi implements TelegramApi {
     if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) throw new Error('TELEGRAM_BOT_TOKEN does not look like a bot token');
   }
   async call(method: string, params: Record<string, unknown>): Promise<any> {
-    const res = await fetch(`${this.base}/bot${this.token}/${method}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(60_000),
-    });
-    const body: any = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(`telegram ${method} failed: HTTP ${res.status} ${body?.description ?? ''}`.trim());
-    return body.result;
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(`${this.base}/bot${this.token}/${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const body: any = await res.json().catch(() => ({}));
+      if (res.status === 429 && attempt < MAX_429_RETRIES) {
+        // Rate limited (a multi-part approval sends several messages in a row): wait as told, then retry.
+        await sleep(retryAfterMs(res, body));
+        continue;
+      }
+      if (!res.ok || !body.ok) throw new Error(`telegram ${method} failed: HTTP ${res.status} ${body?.description ?? ''}`.trim());
+      return body.result;
+    }
   }
 }
 
@@ -34,6 +42,9 @@ const CB_PREFIX = 'sc';
  * Approvals over Telegram. Only the configured owner may answer: the callback's sender id AND the chat id must
  * both equal `ownerId`. Inline Approve/Deny buttons; the timeout (enforced by the Governor, and mirrored here by
  * the abort signal) is a deny. Constructing without an owner id throws (fail closed).
+ *
+ * A request longer than one Telegram message (4096 chars) is sent IN FULL as numbered parts; the buttons are on the
+ * last part, so they appear only once the owner has been shown everything. Nothing is cut silently.
  */
 export class TelegramApprover implements Approver {
   readonly name = 'telegram';
@@ -46,10 +57,13 @@ export class TelegramApprover implements Approver {
   }
 
   async request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalAnswer> {
-    const text = describeRequest(req).slice(0, 3900) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const text = describeRequest(req) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const parts = chunkForChannel(text, TELEGRAM_CHUNK, `[Approval ${req.id.slice(0, 8)}]`);
+    // Earlier parts first, in order, each awaited: the owner reads the whole request before any button exists.
+    for (const part of parts.slice(0, -1)) await this.api.call('sendMessage', { chat_id: this.ownerId, text: part });
     const sent = await this.api.call('sendMessage', {
       chat_id: this.ownerId,
-      text,
+      text: parts[parts.length - 1],
       reply_markup: {
         inline_keyboard: [[
           { text: 'Approve', callback_data: `${CB_PREFIX}:a:${req.id}` },

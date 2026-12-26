@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+* **Long approval requests are shown in full on Telegram, Slack and Discord** (also WhatsApp, Signal and email). Each channel approver cut the request text to fit one message (Telegram 3,900 chars, Slack 2,800, Discord 1,800, WhatsApp 3,800, Signal/email `maxChars`) silently and put the Approve/Deny buttons on the cut message, so a long command or diff could be approved without its end ever being seen. The text is now split into numbered parts (`[Approval 1a2b3c4d] part i/n`), sent in order within each platform's limit (Telegram 4,096 chars per message, Discord 2,000, a Slack section block 3,000), and the buttons (or the reply code) go on the LAST part only. Short requests are unchanged (one message, no label). `src/channels/chunks.ts` holds the splitter; the Telegram, Slack and Discord API clients now retry an HTTP 429 as the platform asks (`retry_after` / `Retry-After`, capped at 15 s, 3 retries), since a multi-part request is exactly when per-channel rate limits bite.
+* **Public mode keeps strangers out of the owner's session.** With a channel's `allowPublic` (or `TELEGRAM_ALLOW_PUBLIC=1`), a non-owner goal used to run in the one shared engine context: it landed in the owner's conversation history, tainted the owner's session until the owner typed `/new`, was answered with the owner's memory in its prompt, and could write memories (and, with `learnSkills`, skills) that the owner's later sessions would reuse. A non-owner goal now runs in its own isolated context: own Governor and taint (still tainted from the start, so every sensitive action still goes to the owner for approval and the prompt names the stranger), an empty history that is discarded afterwards, no memory recall, no memory or skill writes. The owner's session, history, taint state and memory are untouched. The audit `goal.received` record carries `isolated: true` and the run's `taint.mark` records carry `origin: "non-owner"`.
+
+### Added
+* `.github/workflows/test.yml`: typecheck, build and the full test suite on every push to `main` and every pull request (ubuntu-latest, Node 25.9.0).
+
+### Tests
+* `tests/approvals-long.test.ts` (14): splitter is lossless, line-break-aware and surrogate-safe; 12,000/9,000/7,000-char payloads reach Telegram/Slack/Discord in full, within each cap, buttons on the last part only, and only a click on that last message counts; WhatsApp and the Signal/email code approver likewise; 429 retry for all three API clients.
+* `tests/public-mode.test.ts` (8): a stranger's goal does not taint the owner's session; the stranger's text is never in the owner's history and the stranger never sees the owner's; no owner memory in the stranger's prompt and nothing written by the stranger; no skill saved; sensitive actions still ask the owner (naming the stranger) and the owner's next goal runs clean; no approver = deny; a non-owner cannot run a registry skill (that path runs in the owner's session and is now refused for non-owners); `/new` unaffected. `tests/channels.test.ts`: the Slack/Discord `allowPublic` tests now assert the owner session stays clean.
+
 ## 2.0.0-alpha.15 (2026-11-24)
 
 ### Added

@@ -1,5 +1,6 @@
 import { ApprovalAnswer, ApprovalRequest, Approver, describeRequest } from '../governance/types';
 import type { StarClawEngine } from '../engine';
+import { DISCORD_CHUNK, MAX_429_RETRIES, chunkForChannel, retryAfterMs, sleep } from './chunks';
 import { DISCORD_SNOWFLAKE_RE, DISCORD_TOKEN_RE, scrubSecrets } from './config';
 import { GoalQueue, renderGoalResult } from './queue';
 import type { ChannelRoute, RouteRequest } from './server';
@@ -37,27 +38,34 @@ export class FetchDiscordApi implements DiscordApi {
     const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'DiscordBot (https://github.com/mnemopay/starclaw, 2)' };
     // Interaction follow-ups (/webhooks/...) are authorised by the interaction token in the path: do not send the bot token there.
     if (!path.startsWith('/webhooks/')) headers.authorization = `Bot ${this.#token}`;
-    let res: Response;
-    try {
-      res = await fetch(`${this.base}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
-        redirect: 'error',
-      });
-    } catch (e: any) {
-      throw new Error(`discord ${method} ${labelPath(path)} request failed: ${scrubSecrets(String(e?.message ?? e), [this.#token]).slice(0, 200)}`);
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(`${this.base}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+          redirect: 'error',
+        });
+      } catch (e: any) {
+        throw new Error(`discord ${method} ${labelPath(path)} request failed: ${scrubSecrets(String(e?.message ?? e), [this.#token]).slice(0, 200)}`);
+      }
+      const text = await res.text().catch(() => '');
+      let parsed: any = {};
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        /* non-JSON error page */
+      }
+      if (res.status === 429 && attempt < MAX_429_RETRIES) {
+        // Rate limited (Discord allows ~5 messages per 5 s per channel; a multi-part approval can exceed that): wait as told, then retry.
+        await sleep(retryAfterMs(res, parsed));
+        continue;
+      }
+      if (!res.ok) throw new Error(`discord ${method} ${labelPath(path)} failed: HTTP ${res.status} ${scrubSecrets(String(parsed?.message ?? ''), [this.#token]).slice(0, 100)}`.trim());
+      return parsed;
     }
-    const text = await res.text().catch(() => '');
-    let parsed: any = {};
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      /* non-JSON error page */
-    }
-    if (!res.ok) throw new Error(`discord ${method} ${labelPath(path)} failed: HTTP ${res.status} ${scrubSecrets(String(parsed?.message ?? ''), [this.#token]).slice(0, 100)}`.trim());
-    return parsed;
   }
   toJSON() {
     return { token: '[redacted]' };
@@ -105,6 +113,9 @@ const ephemeral = (content: string): DiscordReply => ({ type: 4, data: { content
  * Approvals over Discord: the request is posted to the owner's DM with Approve/Deny buttons. A click counts only if the
  * Discord user id equals the owner id AND it came from the very message we posted (channel and message id match).
  * Everything else, and any replay, is refused; timeout/abort is a deny.
+ *
+ * A request longer than one Discord message (2000 chars) is posted IN FULL as numbered parts; the buttons are on the
+ * last part, so they exist only once everything has been shown. Nothing is cut silently.
  */
 export class DiscordApprover implements Approver {
   readonly name = 'discord';
@@ -116,7 +127,8 @@ export class DiscordApprover implements Approver {
   }
 
   async request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalAnswer> {
-    const content = describeRequest(req).slice(0, 1800) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const text = describeRequest(req) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const parts = chunkForChannel(text, DISCORD_CHUNK, `[Approval ${req.id.slice(0, 8)}]`);
     return new Promise<ApprovalAnswer>((resolve) => {
       const entry: { resolve: (a: ApprovalAnswer) => void; channelId?: string; messageId?: string } = { resolve };
       this.pending.set(req.id, entry);
@@ -131,9 +143,14 @@ export class DiscordApprover implements Approver {
       if (signal.aborted) return expire();
       signal.addEventListener('abort', expire);
       openOwnerDm(this.api, this.ownerId)
+        .then(async (dm) => {
+          // Earlier parts first, in order, each awaited; the message with the buttons is posted last.
+          for (const part of parts.slice(0, -1)) await this.api.call('POST', `/channels/${dm}/messages`, { content: part, allowed_mentions: NO_MENTIONS });
+          return dm;
+        })
         .then((dm) =>
           this.api.call('POST', `/channels/${dm}/messages`, {
-            content,
+            content: parts[parts.length - 1],
             allowed_mentions: NO_MENTIONS,
             components: [
               {
