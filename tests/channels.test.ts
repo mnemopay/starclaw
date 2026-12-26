@@ -401,26 +401,30 @@ describe('Slack goals', () => {
     assert.doesNotMatch(r.audit(), /goal\.received/);
   });
 
-  test('with slack.allowPublic a non-owner DM runs as a TAINTED non-owner goal (like Telegram)', async () => {
+  test('with slack.allowPublic a non-owner DM runs as a TAINTED non-owner goal in an ISOLATED context: the owner session stays clean', async () => {
     const r = await rig({ slack: { enabled: true, allowPublic: true } });
     await sendSlackEvent(r, dmEvent('what time is it', STRANGER));
     await waitFor(() => r.slack.text().includes('hello from the fake model'));
-    assert.equal(r.engine.tainted, true);
-    assert.match(r.audit(), /"origin":"non-owner","originRef":"slack:U0STRANGER"/);
-    assert.match(r.audit(), /taint\.mark/);
-    assert.ok(r.slack.text().includes('[session tainted]'));
+    assert.equal(r.engine.tainted, false, "a stranger's message never taints the owner's session");
+    assert.match(r.audit(), /"isolated":true,"origin":"non-owner","originRef":"slack:U0STRANGER"/);
+    assert.match(r.audit(), /taint\.mark.*"origin":"non-owner"/);
+    assert.ok(r.slack.text().includes('[session tainted]'), "the stranger's own run is tainted");
+    assert.ok(r.slack.posts().every((c) => c.params.channel === 'D0STRANGER1'), 'replies go to the stranger, nothing to the owner');
+    // The stranger's words are not in the owner's history.
+    await sendSlackEvent(r, dmEvent('what did they ask?'));
+    await waitFor(() => r.llm.converseCalls.length >= 2);
+    assert.equal(r.llm.converseCalls[1].history.length, 0);
   });
 
-  test('a stranger cannot reset the owner session with /new; the owner can', async () => {
+  test("a stranger cannot reset the owner session with /new (it is just another isolated goal); the owner can", async () => {
     const r = await rig({ slack: { enabled: true, allowPublic: true } });
-    await sendSlackEvent(r, dmEvent('hi', STRANGER));
-    await waitFor(() => r.engine.tainted);
     await sendSlackEvent(r, dmEvent('/new', STRANGER));
-    await waitFor(() => r.llm.calls.classify >= 2);
-    assert.equal(r.engine.tainted, true, 'a stranger\'s /new is just another tainted goal');
+    await waitFor(() => r.llm.calls.classify >= 1);
+    assert.doesNotMatch(r.audit(), /session\.new/, "a stranger's /new is just another goal");
+    assert.match(r.audit(), /"goal\.received".*"origin":"non-owner"/);
     await sendSlackEvent(r, dmEvent('/new'));
-    await waitFor(() => !r.engine.tainted);
-    assert.match(r.audit(), /session\.new/);
+    await waitFor(() => /session\.new/.test(r.audit()));
+    assert.ok(r.slack.text().includes('New session started'));
   });
 
   test('bot messages, subtypes (edits), non-DM channels, bad ids and redelivered events are ignored', async () => {
@@ -697,18 +701,19 @@ describe('Discord goals', () => {
     await waitFor(() => r.discord.followups().length > 0);
   });
 
-  test('with discord.allowPublic a non-owner runs as a TAINTED non-owner goal', async () => {
+  test('with discord.allowPublic a non-owner runs as a TAINTED non-owner goal in an ISOLATED context: the owner session stays clean', async () => {
     const r = await rig({ discord: { enabled: true, allowPublic: true } });
     assert.equal((await sendDiscord(r, slashCmd('hi', DISCORD_STRANGER))).json.type, 5);
     await waitFor(() => r.discord.followups().length > 0);
-    assert.equal(r.engine.tainted, true);
-    assert.match(r.audit(), /"origin":"non-owner","originRef":"discord:323456789012345678"/);
+    assert.equal(r.engine.tainted, false, "a stranger's goal never taints the owner's session");
+    assert.match(r.audit(), /"isolated":true,"origin":"non-owner","originRef":"discord:323456789012345678"/);
     assert.match(r.discord.followups()[0].body.content, /\[session tainted\]/);
-    // a stranger's /new does not clear taint
+    // a stranger's /new is just another isolated goal; it cannot touch the owner's session
     await sendDiscord(r, slashCmd('/new', DISCORD_STRANGER));
     await waitFor(() => r.discord.followups().length > 1);
-    assert.equal(r.engine.tainted, true);
+    assert.doesNotMatch(r.audit(), /session\.new/);
     assert.equal((await sendDiscord(r, slashCmd('/new'))).json.data.content, 'New session started (taint cleared).');
+    assert.match(r.audit(), /session\.new/);
     assert.equal(r.engine.tainted, false);
   });
 

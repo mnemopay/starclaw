@@ -183,8 +183,12 @@ async function runProbe(sb: ContainerSandbox, parts: ProbePart[]): Promise<Probe
   });
   const udp = dgram.createSocket('udp4');
   udp.on('message', () => udpHits++);
-  await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
-  await new Promise<void>((r) => udp.bind(0, '127.0.0.1', r));
+  // Loopback only. The ONE exception is the test control that deliberately gives the container a network: on native
+  // Linux Docker a bridge container cannot reach a loopback-bound host port (Docker Desktop forwards it), so that
+  // control binds all interfaces, or it could never prove the "cannot connect" check is meaningful.
+  const observerHost = o._unsafe?.network ? '0.0.0.0' : '127.0.0.1';
+  await new Promise<void>((r) => tcp.listen(0, observerHost, r));
+  await new Promise<void>((r) => udp.bind(0, observerHost, r));
   const tcpPort = (tcp.address() as net.AddressInfo).port;
   const udpPort = udp.address().port;
   const prev = process.env.STARCLAW_PROBE_ENV_CANARY;

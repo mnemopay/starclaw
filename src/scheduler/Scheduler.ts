@@ -104,11 +104,15 @@ export class Scheduler {
     if (res) this.o.store.addLlmCents(res.llmCostCentsCeil, Date.now());
     const failures = ok ? 0 : job.consecutiveFailures + 1;
     const status = ok ? 'ok' : `failed: ${(err ?? res?.error ?? 'unknown').slice(0, 200)}`;
-    let nextRunAt = this.next(job, Date.now());
+    // The next slot is computed from the later of the tick that ran the job and the clock now (the run may have taken a
+    // while). Never from the clock alone: a tick driven by an injected `now` ahead of the clock would otherwise get a
+    // next slot at `now + ε` and replay the job on the very next tick.
+    const after = Math.max(now, Date.now());
+    let nextRunAt = this.next(job, after);
     const patch: Partial<Job> = { lastRunAt: Date.now(), lastStatus: status, consecutiveFailures: failures };
     if (!ok) {
       const backoff = Math.min(MAX_BACKOFF_S, p.backoffBaseSeconds * 2 ** Math.max(0, failures - 1)) * 1000;
-      nextRunAt = Math.max(nextRunAt ?? 0, Date.now() + backoff);
+      nextRunAt = Math.max(nextRunAt ?? 0, after + backoff);
     }
     patch.nextRunAt = nextRunAt;
     let pausedNow = false;

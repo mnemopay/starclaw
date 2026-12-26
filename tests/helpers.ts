@@ -59,6 +59,8 @@ export class FakeLLM implements LLM {
   tokensPerCall = { inputTokens: 100, outputTokens: 100 };
   price = { inputCentsPerMTok: 100, outputCentsPerMTok: 100 };
   lastCodegen?: CodegenRequest;
+  /** Every converse() call: the message and the history the engine handed over (what a model would see). */
+  converseCalls: Array<{ message: string; history: ChatTurn[] }> = [];
   private res<T>(value: T): LlmResult<T> {
     return { value, usage: this.tokensPerCall, price: this.price };
   }
@@ -73,8 +75,9 @@ export class FakeLLM implements LLM {
     if (code === undefined) throw new Error('FakeLLM: no code queued');
     return this.res(code);
   }
-  async converse(_m: string, _h: ChatTurn[]) {
+  async converse(m: string, h: ChatTurn[]) {
     this.calls.converse++;
+    this.converseCalls.push({ message: m, history: h.map((t) => ({ ...t })) });
     return this.res('hello from the fake model');
   }
   async fixCode(_g: string, code: string) {

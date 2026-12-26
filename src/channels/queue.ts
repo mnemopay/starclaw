@@ -1,8 +1,9 @@
 import type { GoalResult } from '../engine';
 
 /**
- * Serialises goals from every chat channel (Telegram, Slack, Discord). They all share ONE engine conversation and ONE
- * session taint, so two goals must never interleave. Bounded: a flood of non-owner messages cannot build an unbounded backlog.
+ * Serialises goals from every chat channel (Telegram, Slack, Discord). Owner goals all share ONE engine conversation and
+ * ONE session taint, so two goals must never interleave; a stranger's goal (allowPublic) runs in its own isolated context
+ * but still takes its turn here. Bounded: a flood of non-owner messages cannot build an unbounded backlog.
  */
 export class GoalQueue {
   private tail: Promise<void> = Promise.resolve();

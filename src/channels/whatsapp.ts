@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ApprovalAnswer, ApprovalRequest, Approver, describeRequest } from '../governance/types';
 import type { StarClawEngine } from '../engine';
+import { WHATSAPP_CHUNK, chunkForChannel } from './chunks';
 import { scrubSecrets } from './config';
 import { GoalQueue, renderGoalResult } from './queue';
 import type { ChannelRoute, RouteRequest } from './server';
@@ -76,7 +77,9 @@ export class WhatsAppApprover implements Approver {
   }
 
   async request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalAnswer> {
-    const full = describeRequest(req).slice(0, 3800) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const full = describeRequest(req) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    // A WhatsApp text message holds 4096 chars: longer requests go IN FULL as numbered parts, never cut.
+    const parts = chunkForChannel(full, WHATSAPP_CHUNK, `[Approval ${req.id.slice(0, 8)}]`);
     return new Promise<ApprovalAnswer>((resolve) => {
       this.pending.set(req.id, resolve);
       const expire = () => {
@@ -84,9 +87,10 @@ export class WhatsAppApprover implements Approver {
       };
       if (signal.aborted) return expire();
       signal.addEventListener('abort', expire);
-      // The full request first (a button message body is capped at 1024 chars), then the buttons.
-      this.api
-        .sendText(this.owner, full)
+      // The full request first, part by part in order (a button message body is capped at 1024 chars), then the buttons.
+      let chain: Promise<unknown> = Promise.resolve();
+      for (const part of parts) chain = chain.then(() => this.api.sendText(this.owner, part));
+      chain
         .then(() => this.api.sendButtons(this.owner, `Approve request ${req.id.slice(0, 8)} (${req.action.class} ${req.action.target})?`.slice(0, 1000), [
           { id: `sc:a:${req.id}`, title: 'Approve' },
           { id: `sc:d:${req.id}`, title: 'Deny' },

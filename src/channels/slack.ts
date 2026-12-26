@@ -1,6 +1,7 @@
 import { ApprovalAnswer, ApprovalRequest, Approver, describeRequest } from '../governance/types';
 import type { StarClawEngine } from '../engine';
 import { SLACK_TOKEN_RE, SLACK_USER_ID_RE, scrubSecrets } from './config';
+import { MAX_429_RETRIES, SLACK_CHUNK, chunkForChannel, retryAfterMs, sleep } from './chunks';
 import { GoalQueue, renderGoalResult } from './queue';
 import type { ChannelRoute, RouteRequest, RouteResponse } from './server';
 import { ReplayGuard, SeenIds, verifySlackSignature } from './verify';
@@ -25,21 +26,28 @@ export class FetchSlackApi implements SlackApi {
   }
   async call(method: string, params: Record<string, unknown>): Promise<any> {
     if (!/^[a-z]+\.[A-Za-z.]+$/.test(method)) throw new Error('invalid Slack method name');
-    let res: Response;
-    try {
-      res = await fetch(`${this.base}/api/${method}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${this.#token}` },
-        body: JSON.stringify(params),
-        signal: AbortSignal.timeout(30_000),
-        redirect: 'error', // never forward the Authorization header to another host
-      });
-    } catch (e: any) {
-      throw new Error(`slack ${method} request failed: ${scrubSecrets(String(e?.message ?? e), [this.#token]).slice(0, 200)}`);
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(`${this.base}/api/${method}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${this.#token}` },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(30_000),
+          redirect: 'error', // never forward the Authorization header to another host
+        });
+      } catch (e: any) {
+        throw new Error(`slack ${method} request failed: ${scrubSecrets(String(e?.message ?? e), [this.#token]).slice(0, 200)}`);
+      }
+      const body: any = await res.json().catch(() => ({}));
+      if (res.status === 429 && attempt < MAX_429_RETRIES) {
+        // Rate limited (a multi-part approval posts several messages in a row): wait as told, then retry.
+        await sleep(retryAfterMs(res, body));
+        continue;
+      }
+      if (!res.ok || !body.ok) throw new Error(`slack ${method} failed: HTTP ${res.status} ${scrubSecrets(String(body?.error ?? ''), [this.#token]).slice(0, 100)}`.trim());
+      return body;
     }
-    const body: any = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(`slack ${method} failed: HTTP ${res.status} ${scrubSecrets(String(body?.error ?? ''), [this.#token]).slice(0, 100)}`.trim());
-    return body;
   }
   toJSON() {
     return { token: '[redacted]' };
@@ -87,7 +95,10 @@ export class SlackApprover implements Approver {
   }
 
   async request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalAnswer> {
-    const text = describeRequest(req).slice(0, 2800) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    const text = describeRequest(req) + `\n\nAuto-deny at ${new Date(req.expiresAt).toISOString()}`;
+    // A Slack section block holds 3000 chars. Longer requests go IN FULL as numbered parts; the buttons are on the last.
+    const parts = chunkForChannel(text, SLACK_CHUNK, `[Approval ${req.id.slice(0, 8)}]`);
+    const section = (t: string) => ({ type: 'section', text: { type: 'plain_text', text: t, emoji: false } });
     return new Promise<ApprovalAnswer>((resolve) => {
       // Register BEFORE sending so a fast click cannot arrive for a request we do not know about yet.
       const entry: { resolve: (a: ApprovalAnswer) => void; channel?: string; ts?: string } = { resolve };
@@ -100,22 +111,29 @@ export class SlackApprover implements Approver {
       };
       if (signal.aborted) return expire();
       signal.addEventListener('abort', expire);
-      this.api
-        .call('chat.postMessage', {
-          channel: this.ownerId,
-          text: `StarClaw approval request ${req.id}`,
-          blocks: [
-            { type: 'section', text: { type: 'plain_text', text, emoji: false } },
-            {
-              type: 'actions',
-              block_id: `sc_${req.id}`,
-              elements: [
-                { type: 'button', action_id: 'sc_approve', style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value: `sc:a:${req.id}` },
-                { type: 'button', action_id: 'sc_deny', style: 'danger', text: { type: 'plain_text', text: 'Deny' }, value: `sc:d:${req.id}` },
-              ],
-            },
-          ],
-        })
+      // Earlier parts first, in order, each awaited; the message with the buttons is posted last.
+      let chain: Promise<unknown> = Promise.resolve();
+      parts.slice(0, -1).forEach((part, i) => {
+        chain = chain.then(() => this.api.call('chat.postMessage', { channel: this.ownerId, text: `StarClaw approval request ${req.id} (part ${i + 1}/${parts.length})`, blocks: [section(part)], ...PLAIN }));
+      });
+      chain
+        .then(() =>
+          this.api.call('chat.postMessage', {
+            channel: this.ownerId,
+            text: `StarClaw approval request ${req.id}`,
+            blocks: [
+              section(parts[parts.length - 1]),
+              {
+                type: 'actions',
+                block_id: `sc_${req.id}`,
+                elements: [
+                  { type: 'button', action_id: 'sc_approve', style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value: `sc:a:${req.id}` },
+                  { type: 'button', action_id: 'sc_deny', style: 'danger', text: { type: 'plain_text', text: 'Deny' }, value: `sc:d:${req.id}` },
+                ],
+              },
+            ],
+          }),
+        )
         .then((sent) => {
           entry.channel = typeof sent?.channel === 'string' ? sent.channel : undefined;
           entry.ts = typeof sent?.ts === 'string' ? sent.ts : undefined;

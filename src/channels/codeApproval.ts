@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { ApprovalAnswer, ApprovalRequest, Approver, describeRequest } from '../governance/types';
+import { chunkForChannel } from './chunks';
 
 /** No 0/O, 1/I/L: codes are typed by a person on a phone. */
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -16,6 +17,9 @@ export function newApprovalCode(): string {
  * the owner; the owner answers "yes CODE" or "no CODE". The caller decides whether a reply really came from the owner
  * (Signal: the verified sender number; email: owner address AND the provider's DKIM/DMARC pass). A code works once; a
  * timeout is a deny. Nothing else in a message can approve anything.
+ *
+ * A request longer than `maxChars` is sent IN FULL as numbered parts (never cut); the code is in the last part only,
+ * so the owner has been shown everything before they can answer.
  */
 export class CodeApprover implements Approver {
   /** Reaches the owner away from the terminal: unattended runs may use it. */
@@ -28,7 +32,11 @@ export class CodeApprover implements Approver {
     let code = newApprovalCode();
     while (this.pending.has(code)) code = newApprovalCode();
     const footer = `\n\nReply "yes ${code}" to approve or "no ${code}" to deny.\nAuto-deny at ${new Date(req.expiresAt).toISOString()}.`;
-    const text = describeRequest(req).slice(0, this.maxChars - footer.length) + footer;
+    const parts = chunkForChannel(describeRequest(req) + footer, this.maxChars, `[Approval ${req.id.slice(0, 8)}]`);
+    const subject = `StarClaw approval ${code}: ${req.action.class} ${req.action.target}`.slice(0, 150);
+    const sendAll = async () => {
+      for (let i = 0; i < parts.length; i++) await this.send(parts[i], parts.length > 1 ? `${subject} (part ${i + 1}/${parts.length})` : subject);
+    };
     return new Promise<ApprovalAnswer>((resolve) => {
       // Registered before sending, so a fast reply cannot arrive for a code we do not know yet.
       this.pending.set(code, { id: req.id, resolve });
@@ -37,7 +45,7 @@ export class CodeApprover implements Approver {
       };
       if (signal.aborted) return expire();
       signal.addEventListener('abort', expire);
-      this.send(text, `StarClaw approval ${code}: ${req.action.class} ${req.action.target}`.slice(0, 150)).catch(() => {
+      sendAll().catch(() => {
         // Could not reach the owner: nobody can approve, so it is a deny.
         if (this.pending.delete(code)) resolve('deny');
       });

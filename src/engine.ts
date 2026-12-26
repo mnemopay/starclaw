@@ -90,13 +90,18 @@ export function programReportedFailure(value: unknown): string | undefined {
   return (typeof why === 'string' ? why : 'success: false').slice(0, 500);
 }
 
-/** Everything one run needs that must NOT be shared between an owner conversation and an unattended job. */
+/** Everything one run needs that must NOT be shared between an owner conversation, an unattended job and a stranger's goal. */
 interface RunCtx {
   governor: Governor;
   broker: Broker;
   budget: LlmBudget;
   history: ChatTurn[];
   scheduled?: { jobId: string };
+  /**
+   * Set for a goal from someone other than the owner (a channel with allowPublic). Such a run is isolated: it never
+   * reads or writes the owner's memory, never saves a skill, and its history is discarded when it ends.
+   */
+  public?: { originRef: string };
   /** Identifies this run in the audit log; a sub-agent's parent id points at it. New for every goal. */
   runId: string;
   /** Where this run's spend slices are carved from. */
@@ -348,9 +353,37 @@ export class StarClawEngine {
 
   async executeGoal(goal: string, o: GoalOptions = {}): Promise<GoalResult> {
     return this.enqueueOwner(() => {
+      if ((o.origin ?? 'owner') !== 'owner') return this.runPublic(goal, o);
       this.governor.setRunContext(undefined);
       return this.runGoal(this.main, goal, o);
     });
+  }
+
+  /**
+   * A goal from someone who is NOT the owner (public mode: a channel's allowPublic). It runs in its OWN context: own
+   * Governor and taint (tainted from the start, so every sensitive action still needs the owner's approval, and the
+   * prompt names the stranger), own empty history (discarded afterwards), own LLM-budget view, no access to the owner's
+   * memory and no memory or skill writes. Nothing a stranger says reaches the owner's conversation, history, taint
+   * state or memory; the owner's session stays exactly as clean as it was.
+   */
+  private runPublic(goal: string, o: GoalOptions): Promise<GoalResult> {
+    const originRef = o.originRef ?? 'non-owner';
+    const taint = new TaintTracker((s) => this.audit.append('taint.mark', { kind: s.kind, ref: s.ref, origin: 'non-owner', originRef }));
+    const governor = new Governor({ policy: this.policy, audit: this.audit, taint, approver: this.approver, spendAuthority: this.spendAuthority, rail: this.rail });
+    governor.setRunContext({ origin: 'non-owner' });
+    const ctx: RunCtx = {
+      governor,
+      broker: undefined as unknown as Broker,
+      budget: new LlmBudget(this.policy.llmBudget.perRunCents, this.policy.llmBudget.perDayCents, path.join(this.stateDir, 'llm-budget.json')),
+      history: [],
+      runId: randomUUID(),
+      pool: this.spendAuthority,
+      spawned: { total: 0, live: 0 },
+      audit: this.audit,
+      public: { originRef },
+    };
+    ctx.broker = this.makeBroker(governor, () => ctx);
+    return this.runGoal(ctx, goal, { ...o, origin: o.origin ?? 'non-owner', originRef });
   }
 
   /**
@@ -500,7 +533,7 @@ export class StarClawEngine {
     const childPool = new SpendPool(spendSlice, scope.spendCents);
     const cgov = new Governor({ policy: childPolicy, audit, taint, approver: this.approver, spendAuthority: childPool, rail: this.rail });
     const pctx = gov.runContext;
-    cgov.setRunContext({ origin: pctx?.origin === 'scheduled' ? 'scheduled' : 'owner', jobId: pctx?.jobId, triggerAt: pctx?.triggerAt, deadlineAt: scope.deadlineAt, subagent: ref, scope });
+    cgov.setRunContext({ origin: pctx?.origin === 'scheduled' ? 'scheduled' : pctx?.origin === 'non-owner' ? 'non-owner' : 'owner', jobId: pctx?.jobId, triggerAt: pctx?.triggerAt, deadlineAt: scope.deadlineAt, subagent: ref, scope });
     const child: RunCtx = { governor: cgov, broker: undefined as unknown as Broker, budget: llmSlice.budget, history: [], scheduled: parent.scheduled, runId: childId, pool: childPool, spawned: { total: 0, live: 0 }, audit, sub: { ref, scope } };
     child.broker = this.makeBroker(cgov, () => child, scope);
 
@@ -573,6 +606,8 @@ export class StarClawEngine {
     const gov = ctx.governor;
     const scheduled = !!ctx.scheduled;
     const sub = ctx.sub;
+    // A stranger's run (public mode) shares nothing with the owner: no memory in, no memory or skills out.
+    const isolated = !!sub || !!ctx.public;
     if (!sub) {
       ctx.runId = randomUUID();
       ctx.spawned = { total: 0, live: 0 };
@@ -582,7 +617,7 @@ export class StarClawEngine {
     ctx.budget.newRun();
     const origin = o.origin ?? 'owner';
     if (origin !== 'owner') gov.taint.mark('non-owner-message', o.originRef ?? 'non-owner');
-    ctx.audit.append('goal.received', { origin: scheduled ? 'scheduled' : origin, originRef: o.originRef, jobId: ctx.scheduled?.jobId, runId: ctx.runId, goal: goal.slice(0, 2000) });
+    ctx.audit.append('goal.received', { origin: scheduled ? 'scheduled' : origin, originRef: o.originRef, jobId: ctx.scheduled?.jobId, runId: ctx.runId, goal: goal.slice(0, 2000), ...(ctx.public ? { isolated: true } : {}) });
     const fail = (kind: GoalResult['kind'], error: string, extra: Partial<GoalResult> = {}): GoalResult => {
       ctx.audit.append('goal.failed', { error: error.slice(0, 500), denied: extra.denied?.by, jobId: ctx.scheduled?.jobId });
       return { success: false, kind, error, tainted: gov.taint.tainted, llmCostCentsCeil: ctx.budget.runCentsCeil, ...extra };
@@ -600,7 +635,8 @@ export class StarClawEngine {
 
       // 1. Recall (verified). Tainted memories taint the session.
       // A sub-agent never reads the parent's memory (memories are the owner's, and may be tainted): it gets none.
-      const memories = sub ? [] : this.memory.search(goal, 3);
+      // Nor does a stranger's run: the owner's memory is the owner's.
+      const memories = isolated ? [] : this.memory.search(goal, 3);
       for (const m of memories) if (m.tainted) gov.taint.mark('tainted-memory', m.id);
       const memoryContext = memories.filter((m) => m.kind === 'note').map((m) => `- ${m.content}`).join('\n');
 
@@ -762,14 +798,15 @@ export class StarClawEngine {
 
       // 5. Persist what was learned (each write is itself governed; denial is not a failure of the goal).
       // Only a successful run reaches here, so a "Completed:" note is never proposed for a failed one.
-      // (A sub-agent writes no memory and saves no skill: its answer goes to its parent, which decides what to keep.)
-      if (!sub) {
+      // (A sub-agent writes no memory and saves no skill: its answer goes to its parent, which decides what to keep.
+      // A stranger's run writes nothing either: what a stranger asked for must never shape the owner's later sessions.)
+      if (!isolated) {
         const content = `Completed: ${goal.slice(0, 300)}\nOutcome (untrusted data): ${JSON.stringify(run.value ?? null).slice(0, 2000)}`;
         const memAction: Action = { class: 'memory.write', target: 'memory.db', summary: `Remember: ${content}`, detail: content };
         const md = await gov.authorize(memAction);
         if (md.allowed) this.memory.remember(content, { tainted: gov.taint.tainted });
       }
-      if (this.learnSkills && !reusedId && !scheduled && !sub && usedSteps === 1) await this.maybeSaveSkill(gov, goal, code, codeHash);
+      if (this.learnSkills && !reusedId && !scheduled && !isolated && usedSteps === 1) await this.maybeSaveSkill(gov, goal, code, codeHash);
 
       ctx.history.push({ role: 'assistant', content: `Ran code (sha256 ${codeHash.slice(0, 12)}); result: ${JSON.stringify(run.value ?? null).slice(0, 300)}` });
       ctx.audit.append('goal.completed', { kind: 'task', tainted: gov.taint.tainted, jobId: ctx.scheduled?.jobId });
@@ -797,11 +834,13 @@ export class StarClawEngine {
 
   private async runRegistrySkillNow(id: string, o: GoalOptions): Promise<GoalResult> {
     const gov = this.governor;
-    gov.setRunContext({ origin: 'owner', deadlineAt: Date.now() + this.policy.agent.maxSeconds * 1000 });
     const fail = (error: string, extra: Partial<GoalResult> = {}): GoalResult => {
       this.audit.append('goal.failed', { error: error.slice(0, 500), skill: id });
       return { success: false, kind: 'task', error, tainted: gov.taint.tainted, llmCostCentsCeil: 0, ...extra };
     };
+    // Registry skills run inside the owner's main session (its governor and taint). A stranger must never get there.
+    if ((o.origin ?? 'owner') !== 'owner') return fail('registry skills run only for the owner (a non-owner request is refused; nothing ran)');
+    gov.setRunContext({ origin: 'owner', deadlineAt: Date.now() + this.policy.agent.maxSeconds * 1000 });
     try {
       const skill = this.registry.load(id);
       const { manifest } = skill;
@@ -810,8 +849,6 @@ export class StarClawEngine {
         this.audit.append('skillreg.refused', { code: 'capability-not-granted', id, version: manifest.version, unmet });
         return fail(`skill ${id} requires capabilities the current policy does not grant: ${unmet.join('; ')}`);
       }
-      const origin = o.origin ?? 'owner';
-      if (origin !== 'owner') gov.taint.mark('non-owner-message', o.originRef ?? 'non-owner');
       await this.sandbox.ensureSafe();
       const ref = `${manifest.id}@${manifest.version}`;
       const agov = new AttenuatedGovernor(
