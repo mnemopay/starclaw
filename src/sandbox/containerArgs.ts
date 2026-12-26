@@ -38,6 +38,9 @@ export function buildDockerArgs(o: ContainerArgOptions): string[] {
   const args: string[] = ['run', '--rm', '-i', '--pull', 'never', '--name', o.name, '--label', SANDBOX_LABEL];
   if (o.runtime) args.push('--runtime', o.runtime);
   if (!u.network) args.push('--network', 'none');
+  // Test control only: on native Linux Docker `host.docker.internal` does not exist unless mapped, so the control
+  // that proves the probe's "cannot connect to the host" check could never connect without this.
+  else args.push('--add-host', 'host.docker.internal:host-gateway');
   if (!u.writableRoot) args.push('--read-only');
   if (!u.keepCaps) args.push('--cap-drop', 'ALL');
   args.push('--security-opt', u.allowNewPrivs ? 'no-new-privileges=false' : 'no-new-privileges');
