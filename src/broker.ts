@@ -960,6 +960,10 @@ export class Broker {
    */
   private async searchConversations(a: { query: string; limit: number }) {
     if (!actionIsLive()) throw new Error('sandbox run has ended');
+    // These are the owner's conversations. A public-mode goal (allowPublic) runs in an isolated context with no
+    // history and no memory, but it shares this stateDir, so without this check a stranger's code could read the
+    // owner's transcripts through this tool.
+    if (this.gov.runContext?.origin === 'non-owner') throw new Error('tools.searchConversations is not available to a non-owner goal');
     const hits = searchTranscripts(path.join(this.stateDir, 'console'), a.query, { limit: a.limit });
     const tainted = hits.some((h) => h.tainted || h.before?.tainted || h.after?.tainted);
     if (tainted) this.gov.taint.mark('tainted-memory', `conversations:${a.query.slice(0, 80)}`);

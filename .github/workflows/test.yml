@@ -28,4 +28,15 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
+      - name: Tests
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test.log
+      # The container and shell-container suites skip themselves when Docker is unusable. This runner has Docker,
+      # so a skip here would mean the sandbox tests silently did not run; make that a failure, not a green run.
+      - name: The container suites must have run
+        run: |
+          if grep -n "SKIPPING" test.log; then
+            echo "::error::A container test suite skipped itself. The sandbox tests did not run."
+            exit 1
+          fi
