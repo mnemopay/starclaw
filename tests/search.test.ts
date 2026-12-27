@@ -64,6 +64,18 @@ describe('conversation search', () => {
     assert.ok(!fs.readFileSync(auditPath, 'utf8').includes('lagos'), 'the query text is not written to the audit log');
   });
 
+  test("a non-owner (public-mode) goal cannot search the owner's conversations", async () => {
+    const auditPath = path.join(dir, 'audit-non-owner.jsonl');
+    const gov = new Governor({ policy: policyWith(), audit: new AuditLog(auditPath, signer), taint: new TaintTracker(), approver: new ScriptedApprover() });
+    const b = new Broker({ governor: gov, workspaceDir: path.join(dir, 'ws'), stateDir: path.join(dir, 'state'), taintedFiles: new TaintedFileStore(path.join(dir, 'tf.json')) });
+    const own: any = await b.handle({ name: 'searchConversations', args: { query: 'weather abuja' } });
+    assert.equal(own.hits.length, 1, 'CONTROL: a run the owner started finds it');
+    gov.setRunContext({ origin: 'non-owner' });
+    await assert.rejects(() => b.handle({ name: 'searchConversations', args: { query: 'weather abuja' } }), /not available to a non-owner goal/);
+    const searched = fs.readFileSync(auditPath, 'utf8').split('\n').filter((l) => l.includes('"conversations.searched"'));
+    assert.equal(searched.length, 1, 'only the owner run searched; the refusal happens before any transcript is read');
+  });
+
   test('never available to registry skills or sub-agents', () => {
     assert.throws(() => CapabilitiesSchema.parse({ tools: ['searchConversations'] }));
     // Explicitly forbidden: attenuate() refuses it ("can never be held by a sub-agent") whatever the parent asks.
