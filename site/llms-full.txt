@@ -1,6 +1,6 @@
 # StarClaw: full reference for AI crawlers
 
-> StarClaw is an open-source (Apache-2.0) autonomous AI agent for research, code changes and scheduled work, published by J&B Enterprise LLC. Every action is checked against a policy the owner controls (allow / ask / deny), risky actions go to a human, generated code runs in a sandbox, and a signed, hash-chained audit log records each decision. Current version: 2.0.0-alpha.15 (developer alpha). Summary: https://starclaw.dev/llms.txt
+> StarClaw is an open-source (Apache-2.0) autonomous AI agent for research, code changes and scheduled work, published by J&B Enterprise LLC. Every action is checked against a policy the owner controls (allow / ask / deny), risky actions go to a human, generated code runs in a sandbox, and a signed, hash-chained audit log records each decision. Current version: 2.0.0-alpha.16 (developer alpha). Summary: https://starclaw.dev/llms.txt
 
 Last verified: 2026-12-17.
 
