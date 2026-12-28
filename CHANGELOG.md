@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0-alpha.16 (2026-12-28)
+
 ### Fixed
 * **A public-mode goal can no longer read the owner's conversations through `tools.searchConversations`.** The isolated non-owner context (below) gave a stranger no history and no memory, but the tool reads `<stateDir>/console` transcripts directly, so generated code could still search them. The broker now refuses the tool when the run's origin is `non-owner` (sub-agents and registry skills were already refused). Found by an independent review (Duet) of the isolation change.
 * **Long approval requests are shown in full on Telegram, Slack and Discord** (also WhatsApp, Signal and email). Each channel approver cut the request text to fit one message (Telegram 3,900 chars, Slack 2,800, Discord 1,800, WhatsApp 3,800, Signal/email `maxChars`) silently and put the Approve/Deny buttons on the cut message, so a long command or diff could be approved without its end ever being seen. The text is now split into numbered parts (`[Approval 1a2b3c4d] part i/n`), sent in order within each platform's limit (Telegram 4,096 chars per message, Discord 2,000, a Slack section block 3,000), and the buttons (or the reply code) go on the LAST part only. Short requests are unchanged (one message, no label). `src/channels/chunks.ts` holds the splitter; the Telegram, Slack and Discord API clients now retry an HTTP 429 as the platform asks (`retry_after` / `Retry-After`, capped at 15 s, 3 retries), since a multi-part request is exactly when per-channel rate limits bite.
